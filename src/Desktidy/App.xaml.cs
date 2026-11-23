@@ -1,0 +1,225 @@
+﻿using Desktidy.Services;
+using System.IO;
+using System.Windows;
+
+namespace Desktidy;
+
+public partial class App : Application
+{
+    private readonly Dictionary<string, GroupWindow> _windows = new();
+    private System.Windows.Forms.NotifyIcon? _tray;
+    private Mutex? _mutex;
+    private IntPtr _listView;
+    private LayoutStore _store = new();
+    private readonly OverrideStore _overrides = new();
+    private readonly OverrideStore _aliases = new("aliases.json");
+    private Classifier? _classifier;
+    private GroupHost? _host;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        // 緊急還原：程式被強制結束時桌面圖示可能仍是隱藏狀態，執行 Desktidy.exe --restore 即可
+        if (e.Args.Contains("--restore"))
+        {
+            var lv = Native.FindDesktopListView();
+            if (lv != IntPtr.Zero) Native.ShowWindow(lv, 5);
+            Shutdown();
+            return;
+        }
+        _mutex = new Mutex(true, "Desktidy.SingleInstance", out bool created);
+        if (!created) { Shutdown(); return; }
+
+        _classifier = new Classifier(Path.Combine(AppContext.BaseDirectory, "data", "categories.json"));
+        _host = new GroupHost(
+            () => _classifier.CategoryNames.Distinct().ToList(),
+            (path, group) =>
+            {
+                _overrides.Set(path, group);
+                // 拖曳進行中不能立刻更新（來源視窗可能被關閉），延後處理
+                Dispatcher.BeginInvoke(() => Refresh(), System.Windows.Threading.DispatcherPriority.Background);
+            },
+            path => _aliases.Get(path),
+            (path, name) => _aliases.Set(path, name),
+            src =>
+            {
+                // 只複製外觀（顏色、透明度、圖示大小、間距、是否顯示名稱），不動位置、大小、標題與鎖定
+                foreach (var w in _windows.Values)
+                    w.UpdateStyle(r => r with
+                    {
+                        Color = src.Color, Opacity = src.Opacity, IconSize = src.IconSize,
+                        Spacing = src.Spacing, ShowNames = src.ShowNames,
+                    });
+            });
+
+        DispatcherUnhandledException += (_, _) => RestoreDesktopIcons();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => RestoreDesktopIcons();
+
+        BuildTray();
+        Refresh();
+    }
+
+    /// <summary>
+    /// 重新掃描桌面並更新群組。只動有變化的群組（新增 / 移除 / 內容改變），其餘群組不重建，避免畫面閃動。
+    /// </summary>
+    private void Refresh(bool full = false)
+    {
+        if (full)
+        {
+            foreach (var w in _windows.Values) w.Close();
+            _windows.Clear();
+        }
+
+        var items = DesktopScanner.Scan();
+        foreach (var i in items) i.Category = _overrides.Get(i.Path) ?? _classifier!.Classify(i);
+        var groups = items.GroupBy(i => i.Category).ToDictionary(g => g.Key, g => g.OrderBy(i => i.Name).ToList());
+
+        // 已空的群組：關閉
+        foreach (var name in _windows.Keys.Except(groups.Keys).ToList())
+        {
+            _windows[name].Close();
+            _windows.Remove(name);
+        }
+
+        double scale = Native.GetDpiForSystem() / 96.0;
+        int w0 = (int)(320 * scale), h0 = (int)(240 * scale), gap = (int)(16 * scale);
+
+        // 現有群組：更新內容；新群組：建立（依項目多寡排序，讓大群組先佔位）
+        foreach (var (name, list) in groups.OrderByDescending(g => g.Value.Count))
+        {
+            if (_windows.TryGetValue(name, out var existing))
+            {
+                existing.SetItems(list);
+                continue;
+            }
+
+            var rect = _store.Get(name);
+            if (rect == null)
+            {
+                var (x, y) = FindFreeSlot(w0, h0, gap);
+                rect = new GroupRect(x, y, w0, h0);
+                _store.Set(name, rect);
+            }
+            var win = new GroupWindow(name, list, rect, _store, _host!);
+            _windows[name] = win;
+            win.Show();
+        }
+        HideDesktopIcons();
+    }
+
+    // 在螢幕上找第一個不與現有群組重疊的位置
+    private (int x, int y) FindFreeSlot(int w, int h, int gap)
+    {
+        int sw = Native.GetSystemMetrics(0), sh = Native.GetSystemMetrics(1);
+        var used = _windows.Keys.Select(n => _store.Get(n)).Where(r => r != null).Select(r => r!).ToList();
+        for (int y = gap; y + h <= sh; y += h + gap)
+            for (int x = gap; x + w <= sw; x += w + gap)
+                if (!used.Any(r => x < r.X + r.W && x + w > r.X && y < r.Y + r.H && y + h > r.Y))
+                    return (x, y);
+        return (gap, gap); // 螢幕排滿了就疊在左上角，由使用者自行拖開
+    }
+
+    private void HideDesktopIcons()
+    {
+        _listView = Native.FindDesktopListView();
+        if (_listView != IntPtr.Zero) Native.ShowWindow(_listView, 0);
+    }
+
+    private void RestoreDesktopIcons()
+    {
+        if (_listView != IntPtr.Zero) { Native.ShowWindow(_listView, 5); _listView = IntPtr.Zero; }
+    }
+
+    // 系統匣子選單：一次設定全部群組；勾選 = 所有群組目前都是這個值
+    private System.Windows.Forms.ToolStripMenuItem AllGroupsMenu(
+        string title, IEnumerable<(string Label, Func<GroupRect, bool> IsOn, Func<GroupRect, GroupRect> Apply)> options)
+    {
+        var parent = new System.Windows.Forms.ToolStripMenuItem(title);
+        var items = new List<(System.Windows.Forms.ToolStripMenuItem Item, Func<GroupRect, bool> IsOn)>();
+        foreach (var (label, isOn, apply) in options)
+        {
+            var mi = new System.Windows.Forms.ToolStripMenuItem(label);
+            mi.Click += (_, _) => Dispatcher.Invoke(() =>
+            {
+                foreach (var w in _windows.Values) w.UpdateStyle(apply);
+            });
+            parent.DropDownItems.Add(mi);
+            items.Add((mi, isOn));
+        }
+        parent.DropDownOpening += (_, _) =>
+        {
+            foreach (var (mi, isOn) in items)
+                mi.Checked = _windows.Count > 0 && _windows.Values.All(w => isOn(w.Style));
+        };
+        return parent;
+    }
+
+    private void BuildTray()
+    {
+        var menu = new System.Windows.Forms.ContextMenuStrip();
+        menu.Items.Add("重新整理分類", null, (_, _) => Dispatcher.Invoke(() => Refresh()));
+        // 全群組選項：勾選狀態 = 所有群組目前都開啟；點擊 = 全部一起切換
+        var showNames = new System.Windows.Forms.ToolStripMenuItem("顯示圖示名稱（全部群組）");
+        showNames.Click += (_, _) => Dispatcher.Invoke(() =>
+        {
+            bool target = !_windows.Values.All(w => w.Style.ShowNames);
+            foreach (var w in _windows.Values) w.UpdateStyle(r => r with { ShowNames = target });
+        });
+        var lockAll = new System.Windows.Forms.ToolStripMenuItem("鎖定群組（全部群組）");
+        lockAll.Click += (_, _) => Dispatcher.Invoke(() =>
+        {
+            bool target = !_windows.Values.All(w => w.Style.Locked);
+            foreach (var w in _windows.Values) w.UpdateStyle(r => r with { Locked = target });
+        });
+        menu.Opening += (_, _) =>
+        {
+            showNames.Checked = _windows.Count > 0 && _windows.Values.All(w => w.Style.ShowNames);
+            lockAll.Checked = _windows.Count > 0 && _windows.Values.All(w => w.Style.Locked);
+        };
+        menu.Items.Add(showNames);
+        menu.Items.Add(lockAll);
+        menu.Items.Add(AllGroupsMenu("全部群組：背景顏色",
+            GroupWindow.Colors.Select(c => (c.Name, (Func<GroupRect, bool>)(r => string.Equals(r.Color, c.Hex, StringComparison.OrdinalIgnoreCase)),
+                (Func<GroupRect, GroupRect>)(r => r with { Color = c.Hex })))));
+        menu.Items.Add(AllGroupsMenu("全部群組：透明度",
+            GroupWindow.Opacities.Select(o => ($"{o}%", (Func<GroupRect, bool>)(r => r.Opacity == o),
+                (Func<GroupRect, GroupRect>)(r => r with { Opacity = o })))));
+        menu.Items.Add(AllGroupsMenu("全部群組：圖示大小",
+            GroupWindow.IconSizes.Select(s => (s.Name, (Func<GroupRect, bool>)(r => r.IconSize == s.Size),
+                (Func<GroupRect, GroupRect>)(r => r with { IconSize = s.Size })))));
+        menu.Items.Add(AllGroupsMenu("全部群組：圖示間距",
+            GroupWindow.Spacings.Select(s => (s.Name, (Func<GroupRect, bool>)(r => r.Spacing == s.Px),
+                (Func<GroupRect, GroupRect>)(r => r with { Spacing = s.Px })))));
+        menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+        menu.Items.Add("重設群組排列", null, (_, _) => Dispatcher.Invoke(() =>
+        {
+            try { File.Delete(LayoutStore.FilePath); } catch { }
+            _store = new LayoutStore();
+            Refresh(full: true);
+        }));
+        menu.Items.Add("結束並還原桌面圖示", null, (_, _) => Dispatcher.Invoke(() =>
+        {
+            RestoreDesktopIcons();
+            Shutdown();
+        }));
+
+        // 使用程式本身（exe）的圖示
+        System.Drawing.Icon? icon = null;
+        try { icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!); } catch { }
+
+        _tray = new System.Windows.Forms.NotifyIcon
+        {
+            Icon = icon ?? System.Drawing.SystemIcons.Application,
+            Text = "Desktidy",
+            Visible = true,
+            ContextMenuStrip = menu,
+        };
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        RestoreDesktopIcons();
+        if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
+        base.OnExit(e);
+    }
+}
