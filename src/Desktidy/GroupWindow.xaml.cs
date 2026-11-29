@@ -77,6 +77,8 @@ public partial class GroupWindow : Window
         }
     }
 
+    public IntPtr Handle => _hwnd;
+
     /// <summary>目前的位置與樣式（供系統匣的全群組選項讀取）。</summary>
     public GroupRect Style => _rect;
 
@@ -185,29 +187,18 @@ public partial class GroupWindow : Window
         return above == IntPtr.Zero ? IntPtr.Zero /* HWND_TOP */ : above;
     }
 
-    /// <summary>
-    /// 此視窗是否「緊貼」在桌面視窗上方：往下走到桌面視窗之前，只能經過本程式自己的視窗。
-    /// 桌面被拉到最上層時（走不到桌面）、或「顯示桌面」還原後別人的視窗落在群組下方時，都算不緊貼。
-    /// </summary>
-    private bool IsAboveDesktop()
+    /// <summary>桌面視窗是否仍在此視窗下方（沿 Z 順序往下走得到桌面視窗）。被「顯示桌面」拉到上面時為 false。</summary>
+    public bool IsAboveDesktop()
     {
         var desktop = Native.Progman;
         if (desktop == IntPtr.Zero || _hwnd == IntPtr.Zero) return true;
-        uint self = (uint)Environment.ProcessId;
         for (var w = Native.GetWindow(_hwnd, Native.GW_HWNDNEXT); w != IntPtr.Zero; w = Native.GetWindow(w, Native.GW_HWNDNEXT))
-        {
             if (w == desktop) return true;
-            Native.GetWindowThreadProcessId(w, out uint pid);
-            if (pid != self) return false; // 夾著別的程式視窗：群組蓋到它們上面了
-        }
         return false;
     }
 
-    /// <summary>若被桌面蓋住就重新排回桌面上方（由主程式定時呼叫）。</summary>
-    public void EnsureAboveDesktop()
-    {
-        if (!IsAboveDesktop()) SendToBottom();
-    }
+    /// <summary>把此視窗排到桌面視窗正上方。</summary>
+    public void PlaceAboveDesktop() => SendToBottom();
 
     private void SendToBottom() =>
         Native.SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0,

@@ -27,6 +27,7 @@ public partial class App : Application
             Shutdown();
             return;
         }
+        ZLog.Enabled = e.Args.Contains("--zlog");
         _mutex = new Mutex(true, "Desktidy.SingleInstance", out bool created);
         if (!created) { Shutdown(); return; }
 
@@ -58,13 +59,66 @@ public partial class App : Application
         BuildTray();
         Refresh();
 
-        // 「顯示桌面」會把桌面視窗拉到最上層蓋住群組；定時檢查，被蓋住就立刻排回桌面上方
-        _zTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
-        _zTimer.Tick += (_, _) => { foreach (var w in _windows.Values) w.EnsureAboveDesktop(); };
+        // 「顯示桌面」會把桌面視窗拉到最上層蓋住群組。定時檢查：只在「桌面被拉上來」與「還原」這兩個時間點調整 Z 順序，
+        // 平常（桌面在最底層）完全不動視窗，避免閃動。
+        _zTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        _zTimer.Tick += (_, _) => ZTick();
         _zTimer.Start();
     }
 
     private System.Windows.Threading.DispatcherTimer? _zTimer;
+    private bool _desktopRaised;
+    private DateTime _settleAt = DateTime.MaxValue;
+    private int _settleStep;
+    private readonly Queue<DateTime> _zActions = new();
+    private DateTime _zPausedUntil = DateTime.MinValue;
+
+    private void ZTick()
+    {
+        var now = DateTime.UtcNow;
+        if (now < _zPausedUntil || _windows.Count == 0) return;
+
+        bool raised = _windows.Values.Any(w => !w.IsAboveDesktop());
+        if (raised)
+        {
+            if (!GuardAllows(now)) return;
+            ZLog.Write("desktop raised above groups -> re-seat groups", _windows.Values.First());
+            foreach (var w in _windows.Values) w.PlaceAboveDesktop();
+            _desktopRaised = true;
+            return;
+        }
+
+        if (_desktopRaised)
+        {
+            // 桌面回到最底層（顯示桌面被還原）：還原的程式視窗可能落在群組下方，稍等動畫結束後把群組排回桌面正上方
+            _desktopRaised = false;
+            _settleStep = 0;
+            _settleAt = now.AddMilliseconds(300);
+        }
+        if (now >= _settleAt)
+        {
+            if (!GuardAllows(now)) { _settleAt = DateTime.MaxValue; return; }
+            ZLog.Write($"settle {_settleStep + 1}: move groups back above desktop only", _windows.Values.First());
+            foreach (var w in _windows.Values) w.PlaceAboveDesktop();
+            _settleStep++;
+            _settleAt = _settleStep >= 2 ? DateTime.MaxValue : now.AddMilliseconds(600);
+        }
+    }
+
+    // 保險：短時間內調整太多次（代表和系統外殼互相拉扯）就暫停一陣子，避免畫面不停閃動
+    private bool GuardAllows(DateTime now)
+    {
+        while (_zActions.Count > 0 && (now - _zActions.Peek()).TotalSeconds > 3) _zActions.Dequeue();
+        if (_zActions.Count >= 6)
+        {
+            _zPausedUntil = now.AddSeconds(30);
+            _zActions.Clear();
+            ZLog.Write("too many adjustments in 3s -> pause 30s", _windows.Values.First());
+            return false;
+        }
+        _zActions.Enqueue(now);
+        return true;
+    }
 
     /// <summary>
     /// 重新掃描桌面並更新群組。只動有變化的群組（新增 / 移除 / 內容改變），其餘群組不重建，避免畫面閃動。
