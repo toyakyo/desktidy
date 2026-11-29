@@ -160,15 +160,57 @@ public partial class GroupWindow : Window
             var wp = System.Runtime.InteropServices.Marshal.PtrToStructure<WINDOWPOS>(lParam);
             if ((wp.flags & SWP_NOZORDER) == 0)
             {
-                wp.hwndInsertAfter = Native.HWND_BOTTOM;
+                // Z 順序要變動時，一律改成「緊貼在桌面視窗上方」
+                var target = DesktopAbove(hwnd);
+                if (target == hwnd) wp.flags |= SWP_NOZORDER;   // 已經在正確位置
+                else wp.hwndInsertAfter = target;
                 System.Runtime.InteropServices.Marshal.StructureToPtr(wp, lParam, false);
             }
         }
         return IntPtr.Zero;
     }
 
+    // ───────── Z 順序：永遠緊貼在桌面（Progman）上方、其他視窗下方 ─────────
+    //
+    // 按工作列右下角的「顯示桌面」時，Windows 會把桌面視窗（Progman）整個拉到最上層，
+    // 若群組只是放在最底層，就會被桌布蓋住（看起來像群組不見了）。
+    // 所以群組不是「放最底」，而是「跟著桌面視窗，永遠在它正上方」。
+
+    /// <summary>桌面視窗正上方的那個視窗（群組應插在它後面）；桌面在最上層時回傳 HWND_TOP。</summary>
+    private static IntPtr DesktopAbove(IntPtr self)
+    {
+        var desktop = Native.Progman;
+        if (desktop == IntPtr.Zero) return Native.HWND_BOTTOM;
+        var above = Native.GetWindow(desktop, Native.GW_HWNDPREV);
+        return above == IntPtr.Zero ? IntPtr.Zero /* HWND_TOP */ : above;
+    }
+
+    /// <summary>
+    /// 此視窗是否「緊貼」在桌面視窗上方：往下走到桌面視窗之前，只能經過本程式自己的視窗。
+    /// 桌面被拉到最上層時（走不到桌面）、或「顯示桌面」還原後別人的視窗落在群組下方時，都算不緊貼。
+    /// </summary>
+    private bool IsAboveDesktop()
+    {
+        var desktop = Native.Progman;
+        if (desktop == IntPtr.Zero || _hwnd == IntPtr.Zero) return true;
+        uint self = (uint)Environment.ProcessId;
+        for (var w = Native.GetWindow(_hwnd, Native.GW_HWNDNEXT); w != IntPtr.Zero; w = Native.GetWindow(w, Native.GW_HWNDNEXT))
+        {
+            if (w == desktop) return true;
+            Native.GetWindowThreadProcessId(w, out uint pid);
+            if (pid != self) return false; // 夾著別的程式視窗：群組蓋到它們上面了
+        }
+        return false;
+    }
+
+    /// <summary>若被桌面蓋住就重新排回桌面上方（由主程式定時呼叫）。</summary>
+    public void EnsureAboveDesktop()
+    {
+        if (!IsAboveDesktop()) SendToBottom();
+    }
+
     private void SendToBottom() =>
-        Native.SetWindowPos(_hwnd, Native.HWND_BOTTOM, 0, 0, 0, 0,
+        Native.SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0,
             Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
 
     private void Apply(GroupRect r)

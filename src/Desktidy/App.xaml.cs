@@ -57,7 +57,14 @@ public partial class App : Application
 
         BuildTray();
         Refresh();
+
+        // 「顯示桌面」會把桌面視窗拉到最上層蓋住群組；定時檢查，被蓋住就立刻排回桌面上方
+        _zTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+        _zTimer.Tick += (_, _) => { foreach (var w in _windows.Values) w.EnsureAboveDesktop(); };
+        _zTimer.Start();
     }
+
+    private System.Windows.Threading.DispatcherTimer? _zTimer;
 
     /// <summary>
     /// 重新掃描桌面並更新群組。只動有變化的群組（新增 / 移除 / 內容改變），其餘群組不重建，避免畫面閃動。
@@ -96,7 +103,7 @@ public partial class App : Application
             var rect = _store.Get(name);
             if (rect == null)
             {
-                var (x, y) = FindFreeSlot(w0, h0, gap);
+                var (x, y) = FindFreeSlot(w0, h0, gap, groups.Keys.Union(_windows.Keys));
                 rect = new GroupRect(x, y, w0, h0);
                 _store.Set(name, rect);
             }
@@ -108,10 +115,11 @@ public partial class App : Application
     }
 
     // 在螢幕上找第一個不與現有群組重疊的位置
-    private (int x, int y) FindFreeSlot(int w, int h, int gap)
+    // names：目前所有有項目的群組（包含尚未建立視窗、但已有記錄位置的群組），避免新群組蓋到它們
+    private (int x, int y) FindFreeSlot(int w, int h, int gap, IEnumerable<string> names)
     {
         int sw = Native.GetSystemMetrics(0), sh = Native.GetSystemMetrics(1);
-        var used = _windows.Keys.Select(n => _store.Get(n)).Where(r => r != null).Select(r => r!).ToList();
+        var used = names.Select(n => _store.Get(n)).Where(r => r != null).Select(r => r!).ToList();
         for (int y = gap; y + h <= sh; y += h + gap)
             for (int x = gap; x + w <= sw; x += w + gap)
                 if (!used.Any(r => x < r.X + r.W && x + w > r.X && y < r.Y + r.H && y + h > r.Y))
