@@ -30,7 +30,7 @@ public partial class GroupWindow : Window
         ("綠", "#1F4D3A"), ("紅", "#5C2A2A"), ("棕", "#4A3828"),
     };
     internal static readonly int[] Opacities = { 30, 50, 70, 85, 100 };
-    internal static readonly (string Name, int Size)[] IconSizes = { ("小", 28), ("中", 36), ("大", 48), ("特大", 64) };
+    internal static readonly (string Name, int Size)[] IconSizes = { ("小", 28), ("中", 36), ("大", 48), ("特大", 64), ("隱藏", 0) };
     internal static readonly (string Name, int Px)[] Spacings = { ("緊密", 0), ("標準", 2), ("寬鬆", 8) };
 
     private static readonly Brush SelectBorder = Brushes.DeepSkyBlue;
@@ -103,7 +103,9 @@ public partial class GroupWindow : Window
         Grip.Visibility = _rect.Locked || _rect.Collapsed ? Visibility.Collapsed : Visibility.Visible;
         TitleBar.Cursor = _rect.Locked ? Cursors.Arrow : Cursors.SizeAll;
 
-        double size = _rect.IconSize;
+        // 圖示大小 0 = 隱藏圖示：群組外框與標題仍在，內容不顯示
+        ItemsHost.Visibility = _rect.IconSize <= 0 ? Visibility.Collapsed : Visibility.Visible;
+        double size = Math.Max(_rect.IconSize, 1);
         bool names = _rect.ShowNames;
         double cell = names ? size + 40 : size + 16;
         var margin = new Thickness(_rect.Spacing);
