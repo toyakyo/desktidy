@@ -58,12 +58,56 @@ public partial class App : Application
 
         BuildTray();
         Refresh();
+        StartWatching();
 
         // 「顯示桌面」會把桌面視窗拉到最上層蓋住群組。定時檢查：只在「桌面被拉上來」與「還原」這兩個時間點調整 Z 順序，
         // 平常（桌面在最底層）完全不動視窗，避免閃動。
         _zTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
         _zTimer.Tick += (_, _) => ZTick();
         _zTimer.Start();
+    }
+
+    // ───────── 監看桌面資料夾：新增 / 刪除 / 改名捷徑後自動更新群組 ─────────
+
+    private readonly List<FileSystemWatcher> _watchers = new();
+    private System.Windows.Threading.DispatcherTimer? _debounce;
+    private HashSet<string>? _known;
+
+    private void StartWatching()
+    {
+        // 建立一個捷徑常會連續觸發多次事件，等 1 秒沒有新事件再更新一次
+        _debounce = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _debounce.Tick += (_, _) => { _debounce.Stop(); Refresh(); };
+
+        void Trigger(string? name)
+        {
+            if (string.Equals(name, "desktop.ini", StringComparison.OrdinalIgnoreCase)) return;
+            Dispatcher.BeginInvoke(() => { _debounce.Stop(); _debounce.Start(); });
+        }
+
+        var dirs = new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory),
+        }.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var dir in dirs)
+        {
+            try
+            {
+                var w = new FileSystemWatcher(dir)
+                {
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName,
+                    IncludeSubdirectories = false,
+                };
+                w.Created += (_, e) => Trigger(e.Name);
+                w.Deleted += (_, e) => Trigger(e.Name);
+                w.Renamed += (_, e) => Trigger(e.Name);
+                w.EnableRaisingEvents = true;
+                _watchers.Add(w);
+            }
+            catch { /* 該資料夾無法監看時，仍可用系統匣的「重新整理分類」 */ }
+        }
     }
 
     private System.Windows.Threading.DispatcherTimer? _zTimer;
@@ -135,6 +179,13 @@ public partial class App : Application
         foreach (var i in items) i.Category = _overrides.Get(i.Path) ?? _classifier!.Classify(i);
         var groups = items.GroupBy(i => i.Category).ToDictionary(g => g.Key, g => g.OrderBy(i => i.Name).ToList());
 
+        // 與上一次掃描比較，找出新出現的項目（第一次掃描不算新增）
+        var currentPaths = items.Select(i => i.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var newPaths = _known == null
+            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            : currentPaths.Where(p => !_known.Contains(p)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _known = currentPaths;
+
         // 已空的群組：關閉
         foreach (var name in _windows.Keys.Except(groups.Keys).ToList())
         {
@@ -151,6 +202,7 @@ public partial class App : Application
             if (_windows.TryGetValue(name, out var existing))
             {
                 existing.SetItems(list);
+                existing.HighlightNew(newPaths);
                 continue;
             }
 
@@ -164,6 +216,7 @@ public partial class App : Application
             var win = new GroupWindow(name, list, rect, _store, _host!);
             _windows[name] = win;
             win.Show();
+            win.HighlightNew(newPaths);
         }
         HideDesktopIcons();
     }
@@ -281,6 +334,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         RestoreDesktopIcons();
+        foreach (var w in _watchers) w.Dispose();
         if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
         base.OnExit(e);
     }

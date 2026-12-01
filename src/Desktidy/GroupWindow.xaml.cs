@@ -93,6 +93,45 @@ public partial class GroupWindow : Window
         ApplyStyle();
     }
 
+    /// <summary>
+    /// 標示剛出現的新圖示：捲動到可見位置，並用藍框標示 4 秒（讓使用者知道新增了什麼、在哪個群組）。
+    /// </summary>
+    public void HighlightNew(ISet<string> paths)
+    {
+        var mine = _items.Where(i => paths.Contains(i.Path)).Select(i => i.Path).ToHashSet();
+        if (mine.Count == 0) return;
+
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            ItemsHost.UpdateLayout();
+            var marked = new List<Border>();
+            foreach (var gi in ItemsHost.Items.OfType<GroupItem>().Where(g => mine.Contains(g.Path)))
+            {
+                if (ItemsHost.ItemContainerGenerator.ContainerFromItem(gi) is ContentPresenter cp &&
+                    VisualTreeHelper.GetChildrenCount(cp) > 0 &&
+                    VisualTreeHelper.GetChild(cp, 0) is Border cell)
+                {
+                    cell.BorderBrush = SelectBorder;
+                    cell.Background = SelectFill;
+                    marked.Add(cell);
+                }
+            }
+            marked.FirstOrDefault()?.BringIntoView();
+
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                foreach (var b in marked.Where(b => !ReferenceEquals(b, _selected)))
+                {
+                    b.BorderBrush = Brushes.Transparent;
+                    b.Background = Brushes.Transparent;
+                }
+            };
+            timer.Start();
+        }), DispatcherPriority.Loaded);
+    }
+
     // ───────── 樣式 ─────────
 
     private void ApplyStyle()
