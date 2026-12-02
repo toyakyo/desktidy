@@ -33,6 +33,9 @@ public static class IconLoader
         return bmp;
     }
 
+    /// <summary>丟掉快取，下次載入時重新向系統取圖示（例如資源回收筒清空後）。</summary>
+    public static void Invalidate(string path) => Cache.Remove(path);
+
     // 以 Shell 取得 64px 圖示（不含捷徑小箭頭，支援透明）
     private static BitmapSource? FromShell(string path)
     {

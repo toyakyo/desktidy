@@ -322,6 +322,18 @@ public partial class GroupWindow : Window
     [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern int SHEmptyRecycleBin(IntPtr hwnd, string? rootPath, uint flags);
 
+    // 清空在背景執行（不卡住所有群組），完成後重新讀取圖示（空 / 有東西的圖案不同）
+    private void EmptyRecycleBin(string path)
+    {
+        Task.Run(() => SHEmptyRecycleBin(IntPtr.Zero, null, 0)).ContinueWith(_ =>
+            Dispatcher.BeginInvoke(new Action(async () =>
+            {
+                await Task.Delay(500); // 讓系統先更新資源回收筒狀態
+                IconLoader.Invalidate(path);
+                ApplyStyle();
+            })));
+    }
+
     private static void Launch(string path, string? verb = null)
     {
         try
@@ -425,7 +437,7 @@ public partial class GroupWindow : Window
         menu.Items.Add(Item("開啟", () => Launch(gi.Path)));
         if (gi.Path.Equals("::{645FF040-5081-101B-9F08-00AA002F954E}", StringComparison.OrdinalIgnoreCase))
             // 旗標 0：系統會先跳出確認對話框，沒有誤清的風險
-            menu.Items.Add(Item("清空資源回收筒", () => SHEmptyRecycleBin(IntPtr.Zero, null, 0)));
+            menu.Items.Add(Item("清空資源回收筒", () => EmptyRecycleBin(gi.Path)));
         if (!gi.Path.StartsWith("::{")) // 系統圖示（本機、資源回收筒）沒有這兩項
         {
             menu.Items.Add(Item("以系統管理員身分執行", () => Launch(gi.Path, "runas")));
