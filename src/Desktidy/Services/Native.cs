@@ -55,4 +55,24 @@ public static class Native
     }
 
     public static IntPtr Progman => FindWindow("Progman", null);
+
+    /// <summary>
+    /// 承載桌面圖示的頂層視窗：Win11 24H2 是 Progman；Win10 是 Progman 之外的 WorkerW。
+    /// 「顯示桌面」被拉到最上層的是這個視窗，所以群組必須以它為基準。
+    /// </summary>
+    public static IntPtr DesktopHost
+    {
+        get
+        {
+            var pm = Progman;
+            if (pm != IntPtr.Zero && FindWindowEx(pm, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero) return pm;
+            var host = IntPtr.Zero;
+            EnumWindows((h, _) =>
+            {
+                if (FindWindowEx(h, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero) { host = h; return false; }
+                return true;
+            }, IntPtr.Zero);
+            return host != IntPtr.Zero ? host : pm;
+        }
+    }
 }

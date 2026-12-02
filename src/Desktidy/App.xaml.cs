@@ -59,6 +59,7 @@ public partial class App : Application
         BuildTray();
         Refresh();
         StartWatching();
+        ZLog.Write($"start v{AppVersion} progman={Native.Progman} desktopHost={Native.DesktopHost}", _windows.Values.FirstOrDefault());
 
         // 「顯示桌面」會把桌面視窗拉到最上層蓋住群組。定時檢查：只在「桌面被拉上來」與「還原」這兩個時間點調整 Z 順序，
         // 平常（桌面在最底層）完全不動視窗，避免閃動。

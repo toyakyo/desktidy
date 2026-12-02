@@ -37,7 +37,7 @@ public static class ZLog
     {
         var sb = new StringBuilder("stack from group down: ");
         uint self = (uint)Environment.ProcessId;
-        var desktop = Native.Progman;
+        var desktop = Native.DesktopHost;
         int n = 0;
         for (var w = group; w != IntPtr.Zero && n < 25; w = Native.GetWindow(w, Native.GW_HWNDNEXT), n++)
         {

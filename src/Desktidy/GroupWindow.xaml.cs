@@ -220,7 +220,7 @@ public partial class GroupWindow : Window
     /// <summary>桌面視窗正上方的那個視窗（群組應插在它後面）；桌面在最上層時回傳 HWND_TOP。</summary>
     private static IntPtr DesktopAbove(IntPtr self)
     {
-        var desktop = Native.Progman;
+        var desktop = Native.DesktopHost;
         if (desktop == IntPtr.Zero) return Native.HWND_BOTTOM;
         var above = Native.GetWindow(desktop, Native.GW_HWNDPREV);
         return above == IntPtr.Zero ? IntPtr.Zero /* HWND_TOP */ : above;
@@ -229,7 +229,7 @@ public partial class GroupWindow : Window
     /// <summary>桌面視窗是否仍在此視窗下方（沿 Z 順序往下走得到桌面視窗）。被「顯示桌面」拉到上面時為 false。</summary>
     public bool IsAboveDesktop()
     {
-        var desktop = Native.Progman;
+        var desktop = Native.DesktopHost;
         if (desktop == IntPtr.Zero || _hwnd == IntPtr.Zero) return true;
         for (var w = Native.GetWindow(_hwnd, Native.GW_HWNDNEXT); w != IntPtr.Zero; w = Native.GetWindow(w, Native.GW_HWNDNEXT))
             if (w == desktop) return true;
