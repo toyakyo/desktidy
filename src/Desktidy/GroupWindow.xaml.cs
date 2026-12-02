@@ -420,9 +420,12 @@ public partial class GroupWindow : Window
 
         var menu = NewMenu();
         menu.Items.Add(Item("開啟", () => Launch(gi.Path)));
-        menu.Items.Add(Item("以系統管理員身分執行", () => Launch(gi.Path, "runas")));
-        menu.Items.Add(Item("開啟檔案位置", () =>
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{gi.Path}\"") { UseShellExecute = true })));
+        if (!gi.Path.StartsWith("::{")) // 系統圖示（本機、資源回收筒）沒有這兩項
+        {
+            menu.Items.Add(Item("以系統管理員身分執行", () => Launch(gi.Path, "runas")));
+            menu.Items.Add(Item("開啟檔案位置", () =>
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{gi.Path}\"") { UseShellExecute = true })));
+        }
         menu.Items.Add(new Separator());
 
         menu.Items.Add(Item("重新命名…", () =>

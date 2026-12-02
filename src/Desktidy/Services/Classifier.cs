@@ -40,6 +40,7 @@ public class Classifier
 
     public string Classify(DesktopItem item)
     {
+        if (item.Path.StartsWith("::{")) return "系統工具"; // 本機、資源回收筒等系統圖示
         if (item.IsFolder || (item.Target != null && Directory.Exists(item.Target)))
         {
             // 資料夾只與 AI 工具群組比對（例如 SD 輸出資料夾），其餘歸資料夾群組
