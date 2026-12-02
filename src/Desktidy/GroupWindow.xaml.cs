@@ -319,6 +319,9 @@ public partial class GroupWindow : Window
 
     private static GroupItem? ItemOf(object sender) => (sender as FrameworkElement)?.DataContext as GroupItem;
 
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int SHEmptyRecycleBin(IntPtr hwnd, string? rootPath, uint flags);
+
     private static void Launch(string path, string? verb = null)
     {
         try
@@ -420,6 +423,9 @@ public partial class GroupWindow : Window
 
         var menu = NewMenu();
         menu.Items.Add(Item("開啟", () => Launch(gi.Path)));
+        if (gi.Path.Equals("::{645FF040-5081-101B-9F08-00AA002F954E}", StringComparison.OrdinalIgnoreCase))
+            // 旗標 0：系統會先跳出確認對話框，沒有誤清的風險
+            menu.Items.Add(Item("清空資源回收筒", () => SHEmptyRecycleBin(IntPtr.Zero, null, 0)));
         if (!gi.Path.StartsWith("::{")) // 系統圖示（本機、資源回收筒）沒有這兩項
         {
             menu.Items.Add(Item("以系統管理員身分執行", () => Launch(gi.Path, "runas")));
