@@ -312,6 +312,7 @@ public partial class App : Application
             _store = new LayoutStore();
             Refresh(full: true);
         }));
+        menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("Desktidy v" + AppVersion) { Enabled = false });
         menu.Items.Add("結束並還原桌面圖示", null, (_, _) => Dispatcher.Invoke(() =>
         {
             RestoreDesktopIcons();
@@ -325,11 +326,17 @@ public partial class App : Application
         _tray = new System.Windows.Forms.NotifyIcon
         {
             Icon = icon ?? System.Drawing.SystemIcons.Application,
-            Text = "Desktidy",
+            Text = "Desktidy v" + AppVersion,
             Visible = true,
             ContextMenuStrip = menu,
         };
     }
+
+    public static string AppVersion =>
+        (System.Reflection.Assembly.GetExecutingAssembly()
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "1.0.0")
+        .Split('+')[0];
 
     protected override void OnExit(ExitEventArgs e)
     {
