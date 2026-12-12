@@ -2,7 +2,7 @@
 
 整理 Windows 桌面圖示的小工具：自動把桌面上的捷徑與檔案依用途分成群組，每個群組是一個可拖曳、可縮放的半透明視窗，貼在桌面上，風格類似 Stardock Fences。
 
-支援 Windows 10（1809 以上）與 Windows 11，含多螢幕。以 WPF（.NET 8）開發。
+支援 Windows 10（1809 以上）與 Windows 11，含多螢幕。以 WPF（.NET 10）開發。
 
 ## 功能
 
@@ -58,7 +58,7 @@
 
 ## 建置
 
-需要 [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)。
+需要 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)。
 
 ```powershell
 # 執行
