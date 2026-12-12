@@ -58,6 +58,21 @@ public partial class App : Application
             return;
         }
 
+        // 拿到單一執行個體鎖後立刻開始接收 --exit / 重複啟動的通知，避免啟動中的空窗期
+        InstanceSignals.Listen(
+            onExit: () => Dispatcher.BeginInvoke(() =>
+            {
+                Log.Info("收到 --exit：還原桌面圖示並結束");
+                RestoreDesktopIcons();
+                Shutdown();
+            }),
+            onActivate: () => Dispatcher.BeginInvoke(() =>
+            {
+                foreach (var w in _windows.Values) { w.PlaceAboveDesktop(); w.Flash(); }
+                _tray?.ShowBalloonTip(3000, "Desktidy", "Desktidy 已經在執行中。在系統匣圖示按右鍵可開啟選單。",
+                    System.Windows.Forms.ToolTipIcon.Info);
+            }));
+
         Log.Cleanup();
         Log.Info($"啟動 Desktidy v{AppVersion}，{Environment.OSVersion}，{(Environment.Is64BitProcess ? "x64" : "x86")}");
         HookCrashHandlers();
@@ -97,19 +112,6 @@ public partial class App : Application
         if (_classifier.UsedEmbeddedDefault)
             _tray!.ShowBalloonTip(5000, "Desktidy", "分類檔 data\\categories.json 讀取失敗，已改用內建分類。詳情請看記錄檔。",
                 System.Windows.Forms.ToolTipIcon.Warning);
-        InstanceSignals.Listen(
-            onExit: () => Dispatcher.BeginInvoke(() =>
-            {
-                Log.Info("收到 --exit：還原桌面圖示並結束");
-                RestoreDesktopIcons();
-                Shutdown();
-            }),
-            onActivate: () => Dispatcher.BeginInvoke(() =>
-            {
-                foreach (var w in _windows.Values) { w.PlaceAboveDesktop(); w.Flash(); }
-                _tray?.ShowBalloonTip(3000, "Desktidy", "Desktidy 已經在執行中。在系統匣圖示按右鍵可開啟選單。",
-                    System.Windows.Forms.ToolTipIcon.Info);
-            }));
         Refresh();
         StartWatching();
         ZLog.Write($"start v{AppVersion} progman={Native.Progman} desktopHost={Native.DesktopHost}");
