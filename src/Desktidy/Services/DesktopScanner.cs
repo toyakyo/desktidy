@@ -93,17 +93,42 @@ public static class DesktopScanner
         catch { return null; }
     }
 
+    // 以 IShellLinkW 讀取捷徑目標（不用 WScript.Shell，並確實釋放 COM 物件）。
+    // 只讀檔案內容、不呼叫 Resolve，所以不會為了找目標去連網路磁碟。
     private static string? ResolveShortcut(string lnk)
     {
+        object? obj = null;
         try
         {
-            var t = Type.GetTypeFromProgID("WScript.Shell");
-            if (t == null) return null;
-            dynamic shell = Activator.CreateInstance(t)!;
-            dynamic sc = shell.CreateShortcut(lnk);
-            string target = sc.TargetPath;
+            obj = new CShellLink();
+            ((IPersistFile)obj).Load(lnk, 0 /* STGM_READ */);
+            var sb = new System.Text.StringBuilder(1024);
+            ((IShellLinkW)obj).GetPath(sb, sb.Capacity, IntPtr.Zero, 0);
+            var target = sb.ToString();
             return string.IsNullOrWhiteSpace(target) ? null : target;
         }
         catch { return null; }
+        finally { if (obj != null) System.Runtime.InteropServices.Marshal.FinalReleaseComObject(obj); }
+    }
+
+    [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("00021401-0000-0000-C000-000000000046")]
+    private class CShellLink { }
+
+    [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("000214F9-0000-0000-C000-000000000046"),
+     System.Runtime.InteropServices.InterfaceType(System.Runtime.InteropServices.ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellLinkW
+    {
+        void GetPath([System.Runtime.InteropServices.Out, System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] System.Text.StringBuilder pszFile,
+            int cch, IntPtr pfd, uint fFlags);
+        // 其餘方法用不到，但 vtable 順序必須完整宣告到 GetPath 為止（GetPath 是第一個方法）
+    }
+
+    [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("0000010b-0000-0000-C000-000000000046"),
+     System.Runtime.InteropServices.InterfaceType(System.Runtime.InteropServices.ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPersistFile
+    {
+        void GetClassID(out Guid pClassID);
+        [System.Runtime.InteropServices.PreserveSig] int IsDirty();
+        void Load([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string pszFileName, uint dwMode);
     }
 }

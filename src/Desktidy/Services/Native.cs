@@ -56,23 +56,45 @@ public static class Native
 
     public static IntPtr Progman => FindWindow("Progman", null);
 
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")] public static extern bool ChangeWindowMessageFilterEx(IntPtr h, uint msg, uint action, IntPtr info);
+    public const uint MSGFLT_ALLOW = 1;
+
+    private static IntPtr _desktopHost;
+
     /// <summary>
     /// 承載桌面圖示的頂層視窗：Win11 24H2 是 Progman；Win10 是 Progman 之外的 WorkerW。
     /// 「顯示桌面」被拉到最上層的是這個視窗，所以群組必須以它為基準。
+    /// 結果會快取：每次只確認 SHELLDLL_DefView 仍在快取的視窗底下（很便宜），
+    /// 不再像 1.3.0 那樣在 Win10 上每 150 毫秒、每個群組都跑一次 EnumWindows。
     /// </summary>
     public static IntPtr DesktopHost
     {
         get
         {
-            var pm = Progman;
-            if (pm != IntPtr.Zero && FindWindowEx(pm, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero) return pm;
-            var host = IntPtr.Zero;
-            EnumWindows((h, _) =>
-            {
-                if (FindWindowEx(h, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero) { host = h; return false; }
-                return true;
-            }, IntPtr.Zero);
-            return host != IntPtr.Zero ? host : pm;
+            var h = _desktopHost;
+            if (h != IntPtr.Zero && IsWindow(h) && FindWindowEx(h, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+                return h;
+            h = FindDesktopHost();
+            _desktopHost = h;
+            return h;
         }
+    }
+
+    /// <summary>Explorer 重新啟動後呼叫，丟掉快取的桌面視窗。</summary>
+    public static void InvalidateDesktopHost() => _desktopHost = IntPtr.Zero;
+
+    private static IntPtr FindDesktopHost()
+    {
+        var pm = Progman;
+        if (pm != IntPtr.Zero && FindWindowEx(pm, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero) return pm;
+        var host = IntPtr.Zero;
+        EnumWindows((h, _) =>
+        {
+            if (FindWindowEx(h, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero) { host = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return host != IntPtr.Zero ? host : pm; // 找不到時回傳 Progman；快取驗證不會通過，下次會重找
     }
 }

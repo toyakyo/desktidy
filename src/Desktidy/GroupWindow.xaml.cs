@@ -80,7 +80,14 @@ public partial class GroupWindow : Window
     public IntPtr Handle => _hwnd;
 
     /// <summary>目前的位置與樣式（供系統匣的全群組選項讀取）。</summary>
-    public GroupRect Style => _rect;
+    public GroupRect Layout => _rect;
+
+    /// <summary>移動 / 縮放到指定位置並儲存（例如群組跑到螢幕外時拉回來）。</summary>
+    public void SetRect(GroupRect r)
+    {
+        if (_hwnd != IntPtr.Zero) Apply(r); else _rect = r;
+        _store.Set(_group, _rect);
+    }
 
     /// <summary>以函式修改樣式並儲存（供系統匣的全群組選項使用）。</summary>
     public void UpdateStyle(Func<GroupRect, GroupRect> change) => SaveStyle(change(_rect));
@@ -227,9 +234,8 @@ public partial class GroupWindow : Window
     }
 
     /// <summary>桌面視窗是否仍在此視窗下方（沿 Z 順序往下走得到桌面視窗）。被「顯示桌面」拉到上面時為 false。</summary>
-    public bool IsAboveDesktop()
+    public bool IsAboveDesktop(IntPtr desktop)
     {
-        var desktop = Native.DesktopHost;
         if (desktop == IntPtr.Zero || _hwnd == IntPtr.Zero) return true;
         for (var w = Native.GetWindow(_hwnd, Native.GW_HWNDNEXT); w != IntPtr.Zero; w = Native.GetWindow(w, Native.GW_HWNDNEXT))
             if (w == desktop) return true;
@@ -242,6 +248,28 @@ public partial class GroupWindow : Window
     private void SendToBottom() =>
         Native.SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0,
             Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+
+    // 多螢幕不同縮放比例：群組移到另一個 DPI 的螢幕（或使用者改了縮放比例）時，
+    // 依比例調整像素大小，讓群組裡能放的圖示數量不變；位置以系統移動後的實際位置為準。
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        if (_hwnd == IntPtr.Zero || oldDpi.DpiScaleX <= 0) return;
+        double k = newDpi.DpiScaleX / oldDpi.DpiScaleX;
+        if (Math.Abs(k - 1) < 0.01) return;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (_mode != Mode.None)
+            {
+                // 拖曳中跨螢幕：之後的移動以新大小為準
+                _startRect = _startRect with { W = (int)Math.Round(_startRect.W * k), H = (int)Math.Round(_startRect.H * k) };
+                return;
+            }
+            Native.GetWindowRect(_hwnd, out var r);
+            Apply(_rect with { X = r.Left, Y = r.Top, W = (int)Math.Round(_rect.W * k), H = (int)Math.Round(_rect.H * k) });
+            _store.Set(_group, _rect);
+        }), DispatcherPriority.Background);
+    }
 
     private void Apply(GroupRect r)
     {
@@ -341,6 +369,13 @@ public partial class GroupWindow : Window
     {
         try
         {
+            // Desktidy 若是以系統管理員身分執行，直接開啟會讓程式也變成管理員權限；
+            // 交給 explorer.exe 開啟，程式就會以一般權限執行（「以系統管理員身分執行」仍照常提權）。
+            if (verb == null && Elevation.IsElevated)
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
+                return;
+            }
             var psi = new ProcessStartInfo(path) { UseShellExecute = true };
             if (verb != null) psi.Verb = verb;
             Process.Start(psi);

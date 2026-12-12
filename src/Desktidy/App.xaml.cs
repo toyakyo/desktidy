@@ -1,6 +1,7 @@
 using Desktidy.Services;
 using System.IO;
 using System.Windows;
+using System.Windows.Interop;
 
 namespace Desktidy;
 
@@ -15,6 +16,8 @@ public partial class App : Application
     private OverrideStore _aliases = null!;
     private Classifier? _classifier;
     private GroupHost? _host;
+    private readonly StaWorker _worker = new("Desktidy.Scan");
+    private HwndSource? _messageWindow;
 
     private static bool HasArg(StartupEventArgs e, string name) =>
         e.Args.Any(a => string.Equals(a, name, StringComparison.OrdinalIgnoreCase));
@@ -89,6 +92,8 @@ public partial class App : Application
         AppDomain.CurrentDomain.ProcessExit += (_, _) => RestoreDesktopIcons();
 
         BuildTray();
+        CreateMessageWindow();
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         if (_classifier.UsedEmbeddedDefault)
             _tray!.ShowBalloonTip(5000, "Desktidy", "分類檔 data\\categories.json 讀取失敗，已改用內建分類。詳情請看記錄檔。",
                 System.Windows.Forms.ToolTipIcon.Warning);
@@ -107,7 +112,7 @@ public partial class App : Application
             }));
         Refresh();
         StartWatching();
-        ZLog.Write($"start v{AppVersion} progman={Native.Progman} desktopHost={Native.DesktopHost}", _windows.Values.FirstOrDefault());
+        ZLog.Write($"start v{AppVersion} progman={Native.Progman} desktopHost={Native.DesktopHost}");
 
         // 「顯示桌面」會把桌面視窗拉到最上層蓋住群組。定時檢查：只在「桌面被拉上來」與「還原」這兩個時間點調整 Z 順序，
         // 平常（桌面在最底層）完全不動視窗，避免閃動。
@@ -125,13 +130,16 @@ public partial class App : Application
     private void StartWatching()
     {
         // 建立一個捷徑常會連續觸發多次事件，等 1 秒沒有新事件再更新一次
-        _debounce = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _debounce.Tick += (_, _) => { _debounce.Stop(); Refresh(); };
+        _debounce ??= new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _debounce.Tick -= DebounceTick;
+        _debounce.Tick += DebounceTick;
+        foreach (var old in _watchers) old.Dispose();
+        _watchers.Clear();
 
         void Trigger(string? name)
         {
             if (string.Equals(name, "desktop.ini", StringComparison.OrdinalIgnoreCase)) return;
-            Dispatcher.BeginInvoke(() => { _debounce.Stop(); _debounce.Start(); });
+            Dispatcher.BeginInvoke(() => { _debounce!.Stop(); _debounce.Start(); });
         }
 
         var dirs = new[]
@@ -148,15 +156,33 @@ public partial class App : Application
                 {
                     NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName,
                     IncludeSubdirectories = false,
+                    InternalBufferSize = 64 * 1024,
                 };
                 w.Created += (_, e) => Trigger(e.Name);
                 w.Deleted += (_, e) => Trigger(e.Name);
                 w.Renamed += (_, e) => Trigger(e.Name);
+                // 短時間大量變動會讓緩衝區溢位，監看就此停止；重建監看並整個重新整理一次
+                w.Error += (_, e) => Dispatcher.BeginInvoke(() => OnWatcherError(e.GetException()));
                 w.EnableRaisingEvents = true;
                 _watchers.Add(w);
             }
-            catch { /* 該資料夾無法監看時，仍可用系統匣的「重新整理分類」 */ }
+            catch (Exception ex) { Log.Warn($"無法監看 {dir}，仍可用系統匣的「重新整理分類」", ex); }
         }
+    }
+
+    private void DebounceTick(object? sender, EventArgs e) { _debounce!.Stop(); Refresh(); }
+
+    private DateTime _lastWatcherRestart = DateTime.MinValue;
+
+    private void OnWatcherError(Exception ex)
+    {
+        Log.Warn("桌面資料夾監看發生錯誤，重新建立監看", ex);
+        // 避免錯誤一直重複時不停重建
+        var wait = DateTime.UtcNow - _lastWatcherRestart < TimeSpan.FromSeconds(10) ? 5000 : 500;
+        _lastWatcherRestart = DateTime.UtcNow;
+        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(wait) };
+        t.Tick += (_, _) => { t.Stop(); StartWatching(); Refresh(); };
+        t.Start();
     }
 
     private System.Windows.Threading.DispatcherTimer? _zTimer;
@@ -171,7 +197,8 @@ public partial class App : Application
         var now = DateTime.UtcNow;
         if (now < _zPausedUntil || _windows.Count == 0) return;
 
-        bool raised = _windows.Values.Any(w => !w.IsAboveDesktop());
+        var desktop = Native.DesktopHost; // 每次只取一次（已快取），不再每個群組各找一次
+        bool raised = _windows.Values.Any(w => !w.IsAboveDesktop(desktop));
         if (raised)
         {
             if (!GuardAllows(now)) return;
@@ -213,10 +240,45 @@ public partial class App : Application
         return true;
     }
 
+    private bool _refreshing, _refreshPending, _pendingFull;
+
     /// <summary>
-    /// 重新掃描桌面並更新群組。只動有變化的群組（新增 / 移除 / 內容改變），其餘群組不重建，避免畫面閃動。
+    /// 重新掃描桌面並更新群組。掃描、分類與圖示載入在背景執行緒進行，UI 不會因為離線的網路磁碟而卡住。
+    /// 只動有變化的群組（新增 / 移除 / 內容改變），其餘群組不重建，避免畫面閃動。
+    /// 掃描中又被要求重新整理時，等這次結束後再跑一次。
     /// </summary>
-    private void Refresh(bool full = false)
+    private async void Refresh(bool full = false)
+    {
+        _pendingFull |= full;
+        if (_refreshing) { _refreshPending = true; return; }
+        _refreshing = true;
+        try
+        {
+            do
+            {
+                _refreshPending = false;
+                bool doFull = _pendingFull;
+                _pendingFull = false;
+                var overrides = _overrides.Snapshot();
+                var classifier = _classifier!;
+                var items = await _worker.Run(() => ScanAndClassify(classifier, overrides));
+                ApplyScan(items, doFull);
+            } while (_refreshPending);
+        }
+        catch (Exception ex) { Log.Error("重新整理群組失敗", ex); }
+        finally { _refreshing = false; }
+    }
+
+    private static List<Models.DesktopItem> ScanAndClassify(Classifier classifier, Func<string, string?> overrides)
+    {
+        var items = DesktopScanner.Scan();
+        foreach (var i in items) i.Category = overrides(i.Path) ?? classifier.Classify(i);
+        foreach (var i in items) IconLoader.Load(i.Path); // 先在背景載好圖示，UI 只讀快取
+        IconLoader.Prune(items.Select(i => i.Path));
+        return items;
+    }
+
+    private void ApplyScan(List<Models.DesktopItem> items, bool full)
     {
         if (full)
         {
@@ -224,8 +286,6 @@ public partial class App : Application
             _windows.Clear();
         }
 
-        var items = DesktopScanner.Scan();
-        foreach (var i in items) i.Category = _overrides.Get(i.Path) ?? _classifier!.Classify(i);
         var groups = items.GroupBy(i => i.Category).ToDictionary(g => g.Key, g => g.OrderBy(i => i.Name).ToList());
 
         // 與上一次掃描比較，找出新出現的項目（第一次掃描不算新增）
@@ -244,6 +304,7 @@ public partial class App : Application
 
         double scale = Native.GetDpiForSystem() / 96.0;
         int w0 = (int)(320 * scale), h0 = (int)(240 * scale), gap = (int)(16 * scale);
+        var areas = WorkAreas();
 
         // 現有群組：更新內容；新群組：建立（依項目多寡排序，讓大群組先佔位）
         foreach (var (name, list) in groups.OrderByDescending(g => g.Value.Count))
@@ -258,9 +319,14 @@ public partial class App : Application
             var rect = _store.Get(name);
             if (rect == null)
             {
-                var (x, y) = FindFreeSlot(w0, h0, gap, groups.Keys.Union(_windows.Keys));
+                var (x, y) = FindFreeSlot(areas, w0, h0, gap, groups.Keys.Union(_windows.Keys));
                 rect = new GroupRect(x, y, w0, h0);
                 _store.Set(name, rect);
+            }
+            else
+            {
+                rect = Reachable(rect, areas);
+                if (rect != _store.Get(name)) _store.Set(name, rect);
             }
             var win = new GroupWindow(name, list, rect, _store, _host!);
             _windows[name] = win;
@@ -270,17 +336,87 @@ public partial class App : Application
         HideDesktopIcons();
     }
 
-    // 在螢幕上找第一個不與現有群組重疊的位置
-    // names：目前所有有項目的群組（包含尚未建立視窗、但已有記錄位置的群組），避免新群組蓋到它們
-    private (int x, int y) FindFreeSlot(int w, int h, int gap, IEnumerable<string> names)
+    // ───────── 多螢幕：擺放位置與拉回畫面外的群組 ─────────
+
+    /// <summary>各螢幕的工作區（實體像素，不含工作列），主螢幕排第一。</summary>
+    private static List<Box> WorkAreas() =>
+        System.Windows.Forms.Screen.AllScreens
+            .OrderByDescending(s => s.Primary)
+            .Select(s => new Box(s.WorkingArea.X, s.WorkingArea.Y, s.WorkingArea.Width, s.WorkingArea.Height))
+            .ToList();
+
+    private static int TitleBarPixels => (int)Math.Ceiling(30 * Native.GetDpiForSystem() / 96.0);
+
+    private static GroupRect Reachable(GroupRect r, IReadOnlyList<Box> areas)
     {
-        int sw = Native.GetSystemMetrics(0), sh = Native.GetSystemMetrics(1);
-        var used = names.Select(n => _store.Get(n)).Where(r => r != null).Select(r => r!).ToList();
-        for (int y = gap; y + h <= sh; y += h + gap)
-            for (int x = gap; x + w <= sw; x += w + gap)
-                if (!used.Any(r => x < r.X + r.W && x + w > r.X && y < r.Y + r.H && y + h > r.Y))
-                    return (x, y);
-        return (gap, gap); // 螢幕排滿了就疊在左上角，由使用者自行拖開
+        var b = ScreenGeometry.EnsureReachable(new Box(r.X, r.Y, r.W, r.H), areas, TitleBarPixels);
+        return b == new Box(r.X, r.Y, r.W, r.H) ? r : r with { X = b.X, Y = b.Y, W = b.W, H = b.H };
+    }
+
+    // 在各螢幕上找第一個不與現有群組重疊的位置
+    // names：目前所有有項目的群組（包含尚未建立視窗、但已有記錄位置的群組），避免新群組蓋到它們
+    private (int x, int y) FindFreeSlot(IReadOnlyList<Box> areas, int w, int h, int gap, IEnumerable<string> names)
+    {
+        var used = names.Select(n => _store.Get(n)).Where(r => r != null).Select(r => new Box(r!.X, r.Y, r.W, r.H)).ToList();
+        return ScreenGeometry.FindFreeSlot(areas, used, w, h, gap);
+    }
+
+    // 螢幕設定改變（拔掉外接螢幕、改解析度）：稍等系統穩定後，把跑到畫面外的群組拉回來
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(() =>
+    {
+        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            var areas = WorkAreas();
+            foreach (var w in _windows.Values)
+            {
+                var r = Reachable(w.Layout, areas);
+                if (r != w.Layout)
+                {
+                    Log.Info($"群組移回可見範圍：({w.Layout.X},{w.Layout.Y}) -> ({r.X},{r.Y})");
+                    w.SetRect(r);
+                }
+            }
+        };
+        t.Start();
+    });
+
+    // ───────── Explorer 重新啟動：原生桌面圖示會重新出現，要再藏一次 ─────────
+
+    private uint _taskbarCreated;
+
+    private void CreateMessageWindow()
+    {
+        // 隱藏的頂層視窗（不是 message-only 視窗，才收得到廣播的 TaskbarCreated）
+        _messageWindow = new HwndSource(new HwndSourceParameters("Desktidy.Messages") { WindowStyle = 0, Width = 0, Height = 0 });
+        _taskbarCreated = Native.RegisterWindowMessage("TaskbarCreated");
+        // 以系統管理員身分執行時，仍允許一般權限的 Explorer 送來這個訊息
+        Native.ChangeWindowMessageFilterEx(_messageWindow.Handle, _taskbarCreated, Native.MSGFLT_ALLOW, IntPtr.Zero);
+        _messageWindow.AddHook((IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) =>
+        {
+            if (_taskbarCreated != 0 && (uint)msg == _taskbarCreated) OnExplorerRestarted();
+            return IntPtr.Zero;
+        });
+    }
+
+    private void OnExplorerRestarted()
+    {
+        Log.Info("Explorer 重新啟動，重新隱藏桌面圖示");
+        Native.InvalidateDesktopHost();
+        // 桌面圖示清單可能比工作列晚一點建立，分幾次重試
+        int step = 0;
+        var delays = new[] { 500, 1000, 2000, 4000 };
+        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(delays[0]) };
+        t.Tick += (_, _) =>
+        {
+            Native.InvalidateDesktopHost();
+            HideDesktopIcons();
+            foreach (var w in _windows.Values) w.PlaceAboveDesktop();
+            if (++step >= delays.Length) { t.Stop(); return; }
+            t.Interval = TimeSpan.FromMilliseconds(delays[step]);
+        };
+        t.Start();
     }
 
     // ───────── 當掉時的處理：寫記錄、還原桌面圖示、告訴使用者，再結束 ─────────
@@ -357,7 +493,7 @@ public partial class App : Application
         parent.DropDownOpening += (_, _) =>
         {
             foreach (var (mi, isOn) in items)
-                mi.Checked = _windows.Count > 0 && _windows.Values.All(w => isOn(w.Style));
+                mi.Checked = _windows.Count > 0 && _windows.Values.All(w => isOn(w.Layout));
         };
         return parent;
     }
@@ -370,19 +506,19 @@ public partial class App : Application
         var showNames = new System.Windows.Forms.ToolStripMenuItem("顯示圖示名稱（全部群組）");
         showNames.Click += (_, _) => Dispatcher.Invoke(() =>
         {
-            bool target = !_windows.Values.All(w => w.Style.ShowNames);
+            bool target = !_windows.Values.All(w => w.Layout.ShowNames);
             foreach (var w in _windows.Values) w.UpdateStyle(r => r with { ShowNames = target });
         });
         var lockAll = new System.Windows.Forms.ToolStripMenuItem("鎖定群組（全部群組）");
         lockAll.Click += (_, _) => Dispatcher.Invoke(() =>
         {
-            bool target = !_windows.Values.All(w => w.Style.Locked);
+            bool target = !_windows.Values.All(w => w.Layout.Locked);
             foreach (var w in _windows.Values) w.UpdateStyle(r => r with { Locked = target });
         });
         menu.Opening += (_, _) =>
         {
-            showNames.Checked = _windows.Count > 0 && _windows.Values.All(w => w.Style.ShowNames);
-            lockAll.Checked = _windows.Count > 0 && _windows.Values.All(w => w.Style.Locked);
+            showNames.Checked = _windows.Count > 0 && _windows.Values.All(w => w.Layout.ShowNames);
+            lockAll.Checked = _windows.Count > 0 && _windows.Values.All(w => w.Layout.Locked);
         };
         menu.Items.Add(showNames);
         menu.Items.Add(lockAll);
@@ -435,6 +571,9 @@ public partial class App : Application
     {
         RestoreDesktopIcons();
         InstanceSignals.StopListening();
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        _messageWindow?.Dispose();
+        _worker.Dispose();
         foreach (var w in _watchers) w.Dispose();
         if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
         if (_mutex != null)
