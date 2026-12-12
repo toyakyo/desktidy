@@ -541,6 +541,17 @@ public partial class App : Application
             _store = new LayoutStore();
             Refresh(full: true);
         }));
+        // 開機時啟動：勾選狀態每次開選單時從登錄檔讀取，反映實際狀態（包含工作管理員裡的停用）
+        var startup = new System.Windows.Forms.ToolStripMenuItem("開機時啟動");
+        startup.Click += (_, _) =>
+        {
+            bool target = !StartupManager.IsEnabled();
+            if (!StartupManager.SetEnabled(target))
+                MessageBox.Show("無法變更開機啟動設定，詳情請看記錄檔。", "Desktidy", MessageBoxButton.OK, MessageBoxImage.Warning);
+        };
+        menu.Opening += (_, _) => startup.Checked = StartupManager.IsEnabled();
+        menu.Items.Add(startup);
+        menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("Desktidy v" + AppVersion) { Enabled = false });
         menu.Items.Add("結束並還原桌面圖示", null, (_, _) => Dispatcher.Invoke(() =>
         {
