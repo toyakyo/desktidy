@@ -1,0 +1,92 @@
+name: Build
+
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build
+        run: dotnet build Desktidy.sln -c Release -warnaserror
+
+      - name: Test
+        run: dotnet test tests/Desktidy.Tests -c Release --no-build --logger "console;verbosity=normal"
+
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: |
+          [xml]$proj = Get-Content src/Desktidy/Desktidy.csproj
+          $v = @($proj.Project.PropertyGroup.Version | Where-Object { $_ })[0]
+          if (-not $v) { throw "Version not found in Desktidy.csproj" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      # 安裝檔用：自帶 .NET 執行環境，使用者不用另外安裝
+      - name: Publish (self-contained)
+        run: >
+          dotnet publish src/Desktidy -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -o publish/Desktidy
+
+      # 較小的版本：需要先安裝 .NET 10 Desktop Runtime
+      - name: Publish (framework-dependent)
+        run: >
+          dotnet publish src/Desktidy -c Release -r win-x64 --self-contained false
+          -p:PublishSingleFile=true -o publish/Desktidy-framework-dependent
+
+      - name: Smoke test (--restore / --exit)
+        shell: pwsh
+        run: |
+          foreach ($arg in '--restore', '--exit') {
+            $p = Start-Process publish/Desktidy/Desktidy.exe -ArgumentList $arg -PassThru
+            if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "Desktidy.exe $arg did not exit" }
+            if ($p.ExitCode -ne 0) { throw "Desktidy.exe $arg exited with $($p.ExitCode)" }
+            Write-Host "Desktidy.exe $arg -> exit code $($p.ExitCode)"
+          }
+          $info = (Get-Item publish/Desktidy/Desktidy.exe).VersionInfo
+          Write-Host "FileVersion=$($info.FileVersion) ProductVersion=$($info.ProductVersion) Company=$($info.CompanyName)"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ steps.ver.outputs.version }}" installer/Desktidy.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+
+      # 程式碼簽章：尚未設定（需決定憑證或簽章服務），設定後在這裡加簽章步驟
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Desktidy-${{ steps.ver.outputs.version }}-setup
+          path: dist/*.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Desktidy-${{ steps.ver.outputs.version }}-win-x64-portable
+          path: publish/Desktidy
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Desktidy-${{ steps.ver.outputs.version }}-win-x64-framework-dependent
+          path: publish/Desktidy-framework-dependent
