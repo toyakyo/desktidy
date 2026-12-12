@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    只測不依賴 WPF / Win32 的邏輯（分類、設定檔、擺放位置、開機啟動字串），
+    以連結原始碼的方式編譯，所以在任何平台都能跑 dotnet test。
+    測試用套件只在這個專案，不會包進 Desktidy.exe。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Desktidy.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="MSTest" Version="4.5.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\src\Desktidy\Models\DesktopItem.cs" Link="Linked\DesktopItem.cs" />
+    <Compile Include="..\..\src\Desktidy\Services\AppPaths.cs" Link="Linked\AppPaths.cs" />
+    <Compile Include="..\..\src\Desktidy\Services\Classifier.cs" Link="Linked\Classifier.cs" />
+    <Compile Include="..\..\src\Desktidy\Services\JsonFile.cs" Link="Linked\JsonFile.cs" />
+    <Compile Include="..\..\src\Desktidy\Services\LayoutStore.cs" Link="Linked\LayoutStore.cs" />
+    <Compile Include="..\..\src\Desktidy\Services\Log.cs" Link="Linked\Log.cs" />
+    <Compile Include="..\..\src\Desktidy\Services\ScreenGeometry.cs" Link="Linked\ScreenGeometry.cs" />
+    <Compile Include="..\..\src\Desktidy\Services\StartupCommand.cs" Link="Linked\StartupCommand.cs" />
+    <EmbeddedResource Include="..\..\data\categories.json" LogicalName="Desktidy.categories.json" />
+    <None Include="..\..\data\categories.json" Link="data\categories.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
