@@ -1,4 +1,4 @@
-﻿using Desktidy.Services;
+using Desktidy.Services;
 using System.IO;
 using System.Windows;
 
@@ -10,28 +10,61 @@ public partial class App : Application
     private System.Windows.Forms.NotifyIcon? _tray;
     private Mutex? _mutex;
     private IntPtr _listView;
-    private LayoutStore _store = new();
-    private readonly OverrideStore _overrides = new();
-    private readonly OverrideStore _aliases = new("aliases.json");
+    private LayoutStore _store = null!;
+    private OverrideStore _overrides = null!;
+    private OverrideStore _aliases = null!;
     private Classifier? _classifier;
     private GroupHost? _host;
+
+    private static bool HasArg(StartupEventArgs e, string name) =>
+        e.Args.Any(a => string.Equals(a, name, StringComparison.OrdinalIgnoreCase));
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
         // 緊急還原：程式被強制結束時桌面圖示可能仍是隱藏狀態，執行 Desktidy.exe --restore 即可
-        if (e.Args.Contains("--restore"))
+        if (HasArg(e, "--restore"))
         {
-            var lv = Native.FindDesktopListView();
-            if (lv != IntPtr.Zero) Native.ShowWindow(lv, 5);
+            ShowNativeDesktopIcons();
             Shutdown();
             return;
         }
-        ZLog.Enabled = e.Args.Contains("--zlog");
-        _mutex = new Mutex(true, "Desktidy.SingleInstance", out bool created);
-        if (!created) { Shutdown(); return; }
 
-        _classifier = new Classifier(Path.Combine(AppContext.BaseDirectory, "data", "categories.json"));
+        // 給安裝程式用：請執行中的 Desktidy 還原桌面圖示並結束，等它結束後再保險地還原一次。
+        // 結束代碼 0 = 已沒有 Desktidy 在執行；1 = 逾時仍在執行。
+        if (HasArg(e, "--exit"))
+        {
+            bool gone = InstanceSignals.RequestExitAndWait(TimeSpan.FromSeconds(10));
+            ShowNativeDesktopIcons();
+            Log.Info($"--exit: {(gone ? "執行中的程式已結束" : "逾時，仍有程式在執行")}");
+            Shutdown(gone ? 0 : 1);
+            return;
+        }
+
+        _mutex = new Mutex(true, InstanceSignals.MutexName, out bool created);
+        if (!created)
+        {
+            // 已經在執行：請它閃一下群組讓使用者看到，而不是什麼都沒發生
+            if (!InstanceSignals.SignalActivate())
+                MessageBox.Show("另一個版本的 Desktidy 正在執行。\n請先在系統匣圖示按右鍵，選「結束並還原桌面圖示」，再重新開啟。",
+                    "Desktidy", MessageBoxButton.OK, MessageBoxImage.Information);
+            _mutex.Dispose();
+            _mutex = null;
+            Shutdown();
+            return;
+        }
+
+        Log.Cleanup();
+        Log.Info($"啟動 Desktidy v{AppVersion}，{Environment.OSVersion}，{(Environment.Is64BitProcess ? "x64" : "x86")}");
+        HookCrashHandlers();
+        AppPaths.MigrateLegacy();
+        _store = new LayoutStore();
+        _overrides = new OverrideStore();
+        _aliases = new OverrideStore("aliases.json");
+        ZLog.Enabled = HasArg(e, "--zlog");
+
+        _classifier = Classifier.Load(Path.Combine(AppContext.BaseDirectory, "data", "categories.json"));
         _host = new GroupHost(
             () => _classifier.CategoryNames.Distinct().ToList(),
             (path, group) =>
@@ -53,10 +86,25 @@ public partial class App : Application
                     });
             });
 
-        DispatcherUnhandledException += (_, _) => RestoreDesktopIcons();
         AppDomain.CurrentDomain.ProcessExit += (_, _) => RestoreDesktopIcons();
 
         BuildTray();
+        if (_classifier.UsedEmbeddedDefault)
+            _tray!.ShowBalloonTip(5000, "Desktidy", "分類檔 data\\categories.json 讀取失敗，已改用內建分類。詳情請看記錄檔。",
+                System.Windows.Forms.ToolTipIcon.Warning);
+        InstanceSignals.Listen(
+            onExit: () => Dispatcher.BeginInvoke(() =>
+            {
+                Log.Info("收到 --exit：還原桌面圖示並結束");
+                RestoreDesktopIcons();
+                Shutdown();
+            }),
+            onActivate: () => Dispatcher.BeginInvoke(() =>
+            {
+                foreach (var w in _windows.Values) { w.PlaceAboveDesktop(); w.Flash(); }
+                _tray?.ShowBalloonTip(3000, "Desktidy", "Desktidy 已經在執行中。在系統匣圖示按右鍵可開啟選單。",
+                    System.Windows.Forms.ToolTipIcon.Info);
+            }));
         Refresh();
         StartWatching();
         ZLog.Write($"start v{AppVersion} progman={Native.Progman} desktopHost={Native.DesktopHost}", _windows.Values.FirstOrDefault());
@@ -235,6 +283,50 @@ public partial class App : Application
         return (gap, gap); // 螢幕排滿了就疊在左上角，由使用者自行拖開
     }
 
+    // ───────── 當掉時的處理：寫記錄、還原桌面圖示、告訴使用者，再結束 ─────────
+
+    private int _crashing;
+
+    private void HookCrashHandlers()
+    {
+        DispatcherUnhandledException += (_, args) =>
+        {
+            args.Handled = true;
+            Crash("UI 執行緒未處理的例外", args.Exception);
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            // 這裡回傳後程序一定會結束，只能盡量記錄與還原
+            Log.Error($"未處理的例外（IsTerminating={args.IsTerminating}）", args.ExceptionObject as Exception);
+            RestoreDesktopIcons();
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            Log.Error("背景工作未處理的例外", args.Exception);
+            args.SetObserved();
+        };
+    }
+
+    private void Crash(string what, Exception ex)
+    {
+        if (Interlocked.Exchange(ref _crashing, 1) == 1) return;
+        Log.Error(what, ex);
+        RestoreDesktopIcons();
+        try
+        {
+            MessageBox.Show($"Desktidy 發生錯誤，需要結束。桌面圖示已還原。\n\n{ex.Message}\n\n記錄檔：{Log.CurrentFile}",
+                "Desktidy", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        catch { }
+        Shutdown(2);
+    }
+
+    private static void ShowNativeDesktopIcons()
+    {
+        var lv = Native.FindDesktopListView();
+        if (lv != IntPtr.Zero) Native.ShowWindow(lv, 5);
+    }
+
     private void HideDesktopIcons()
     {
         _listView = Native.FindDesktopListView();
@@ -309,7 +401,7 @@ public partial class App : Application
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("重設群組排列", null, (_, _) => Dispatcher.Invoke(() =>
         {
-            try { File.Delete(LayoutStore.FilePath); } catch { }
+            LayoutStore.DeleteFile();
             _store = new LayoutStore();
             Refresh(full: true);
         }));
@@ -342,8 +434,15 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         RestoreDesktopIcons();
+        InstanceSignals.StopListening();
         foreach (var w in _watchers) w.Dispose();
         if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
+        if (_mutex != null)
+        {
+            try { _mutex.ReleaseMutex(); } catch { }
+            _mutex.Dispose();
+        }
+        if (_store != null) Log.Info($"結束（代碼 {e.ApplicationExitCode}）");
         base.OnExit(e);
     }
 }

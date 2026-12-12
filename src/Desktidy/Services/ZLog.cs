@@ -5,14 +5,13 @@ namespace Desktidy.Services;
 
 /// <summary>
 /// 診斷記錄：以 `Desktidy.exe --zlog` 啟動時，把 Z 順序調整的原因與當時桌面附近的視窗堆疊寫到
-/// %AppData%\Desktidy\zlog.txt（最多 300 行），用來排查群組閃動 / 被蓋住的問題。平常不啟用、不寫檔。
+/// %LocalAppData%\Desktidy\logs\zlog.txt（最多 300 行），用來排查群組閃動 / 被蓋住的問題。平常不啟用、不寫檔。
 /// </summary>
 public static class ZLog
 {
     public static bool Enabled { get; set; }
     private static int _lines;
-    private static readonly string FilePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Desktidy", "zlog.txt");
+    private static string FilePath => Path.Combine(AppPaths.LogDir, "zlog.txt");
 
     public static void Write(string message, GroupWindow? sample = null)
     {

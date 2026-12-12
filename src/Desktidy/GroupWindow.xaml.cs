@@ -300,6 +300,9 @@ public partial class GroupWindow : Window
         }
     }
 
+    /// <summary>閃一下外框（重複啟動時讓使用者看到群組在哪裡）。</summary>
+    public void Flash() => FlashGroup();
+
     private void FlashGroup()
     {
         Root.BorderBrush = SelectBorder;

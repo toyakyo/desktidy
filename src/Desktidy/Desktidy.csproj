@@ -19,7 +19,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 放在 exe 旁邊讓使用者可以自行增修；同一份也內嵌在程式裡，檔案不見或寫壞時當作預設 -->
     <Content Include="..\..\data\categories.json" Link="data\categories.json" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="..\..\data\categories.json" LogicalName="Desktidy.categories.json" />
   </ItemGroup>
 
 </Project>

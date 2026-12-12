@@ -12,9 +12,16 @@ public class Classifier
     private readonly List<Cat> _cats;
     private readonly Dictionary<string, string[]> _ext;
 
-    public Classifier(string jsonPath)
+    /// <summary>內嵌在程式裡的預設分類檔名稱（data\categories.json 不見或格式錯誤時使用）。</summary>
+    public const string EmbeddedResourceName = "Desktidy.categories.json";
+
+    /// <summary>是否因為外部分類檔讀不到而改用內嵌預設。</summary>
+    public bool UsedEmbeddedDefault { get; private set; }
+
+    /// <summary>以分類檔的 JSON 內容建立。格式不對會拋出例外。</summary>
+    public Classifier(string json)
     {
-        using var doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
+        using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         _cats = root.GetProperty("categories").EnumerateArray().Select(c => new Cat(
             c.GetProperty("id").GetString()!,
@@ -24,6 +31,32 @@ public class Classifier
             .OrderBy(c => c.Priority).ToList();
         _ext = root.GetProperty("extensionFallback").EnumerateObject()
             .ToDictionary(p => p.Name, p => p.Value.EnumerateArray().Select(e => e.GetString()!.ToLowerInvariant()).ToArray());
+    }
+
+    /// <summary>
+    /// 讀取分類檔：優先用 exe 旁邊的 data\categories.json（使用者可自行增修）；
+    /// 檔案不存在或格式錯誤時記錄原因並改用內嵌的預設分類，不讓程式在啟動時當掉。
+    /// </summary>
+    public static Classifier Load(string jsonPath)
+    {
+        try
+        {
+            if (File.Exists(jsonPath)) return new Classifier(File.ReadAllText(jsonPath));
+            Log.Warn($"找不到分類檔 {jsonPath}，改用內建預設分類");
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"分類檔 {jsonPath} 讀取或格式錯誤，改用內建預設分類", ex);
+        }
+        return new Classifier(ReadEmbeddedDefault()) { UsedEmbeddedDefault = true };
+    }
+
+    public static string ReadEmbeddedDefault()
+    {
+        using var s = typeof(Classifier).Assembly.GetManifestResourceStream(EmbeddedResourceName)
+            ?? throw new InvalidOperationException("內建分類資源遺失：" + EmbeddedResourceName);
+        using var r = new StreamReader(s, Encoding.UTF8);
+        return r.ReadToEnd();
     }
 
     /// <summary>所有可用群組名稱（供「移至群組」選單使用）。</summary>

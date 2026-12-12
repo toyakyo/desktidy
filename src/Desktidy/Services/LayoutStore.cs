@@ -1,5 +1,4 @@
 using System.IO;
-using System.Text.Json;
 
 namespace Desktidy.Services;
 
@@ -15,19 +14,13 @@ public record GroupRect(
 
 public class LayoutStore
 {
-    public static readonly string FilePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Desktidy", "layout.json");
+    public static string FilePath => AppPaths.File("layout.json");
 
-    private Dictionary<string, GroupRect> _data = new();
+    private readonly Dictionary<string, GroupRect> _data;
 
     public LayoutStore()
     {
-        try
-        {
-            if (File.Exists(FilePath))
-                _data = JsonSerializer.Deserialize<Dictionary<string, GroupRect>>(File.ReadAllText(FilePath)) ?? new();
-        }
-        catch { _data = new(); }
+        _data = JsonFile.Read<Dictionary<string, GroupRect>>(FilePath) ?? new();
     }
 
     public GroupRect? Get(string name) => _data.TryGetValue(name, out var r) ? r : null;
@@ -35,46 +28,103 @@ public class LayoutStore
     public void Set(string name, GroupRect r)
     {
         _data[name] = r;
-        try
+        JsonFile.Write(FilePath, _data);
+    }
+
+    /// <summary>重設排列：刪除版面檔（含備份），下次重新自動排列。</summary>
+    public static void DeleteFile()
+    {
+        foreach (var f in new[] { FilePath, FilePath + ".bak" })
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(_data, new JsonSerializerOptions { WriteIndented = true }));
+            try { if (File.Exists(f)) File.Delete(f); }
+            catch (Exception ex) { Log.Warn($"刪除 {f} 失敗", ex); }
         }
-        catch { }
     }
 }
 
-/// <summary>「項目路徑 → 字串」的持久化對照表：用於手動分類覆蓋（overrides.json）與顯示名稱（aliases.json）。</summary>
+/// <summary>
+/// 「桌面項目 → 字串」的持久化對照表：用於手動分類覆蓋（overrides.json）與顯示名稱（aliases.json）。
+/// 鍵用「相對於桌面」的寫法（desktop:檔名 / public:檔名），桌面改由 OneDrive 同步或搬家後仍然對得上。
+/// 舊版用完整路徑當鍵，讀取時會自動轉換。
+/// </summary>
 public class OverrideStore
 {
-    private readonly string FilePath;
-
-    private Dictionary<string, string> _data = new();
+    private readonly string _filePath;
+    private readonly Dictionary<string, string> _data = new();
 
     public OverrideStore(string fileName = "overrides.json")
     {
-        FilePath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Desktidy", fileName);
-        try
+        _filePath = AppPaths.File(fileName);
+        var raw = JsonFile.Read<Dictionary<string, string>>(_filePath) ?? new();
+        bool migrated = false;
+        foreach (var (k, v) in raw)
         {
-            if (File.Exists(FilePath))
-                _data = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(FilePath)) ?? new();
+            var key = DesktopKey.Normalize(k);
+            if (key != k) migrated = true;
+            _data[key] = v;
         }
-        catch { _data = new(); }
+        if (migrated) JsonFile.Write(_filePath, _data);
     }
 
-    private static string Key(string path) => path.ToLowerInvariant();
+    public string? Get(string path) => _data.TryGetValue(DesktopKey.Of(path), out var g) ? g : null;
 
-    public string? Get(string path) => _data.TryGetValue(Key(path), out var g) ? g : null;
-
-    public void Set(string path, string? group)
+    public void Set(string path, string? value)
     {
-        if (group == null) _data.Remove(Key(path)); else _data[Key(path)] = group;
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(_data, new JsonSerializerOptions { WriteIndented = true }));
-        }
-        catch { }
+        var key = DesktopKey.Of(path);
+        if (value == null) _data.Remove(key); else _data[key] = value;
+        JsonFile.Write(_filePath, _data);
     }
+
+    /// <summary>目前內容的複本，可在背景執行緒安全查詢。</summary>
+    public Func<string, string?> Snapshot()
+    {
+        var copy = new Dictionary<string, string>(_data);
+        return path => copy.TryGetValue(DesktopKey.Of(path), out var g) ? g : null;
+    }
+}
+
+/// <summary>把桌面項目的完整路徑轉成與桌面位置無關的鍵。</summary>
+public static class DesktopKey
+{
+    public static string UserDesktop { get; set; } = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+    public static string PublicDesktop { get; set; } = Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
+
+    /// <summary>目前桌面上某個項目的鍵。</summary>
+    public static string Of(string path)
+    {
+        if (path.StartsWith("::", StringComparison.Ordinal)) return path.ToLowerInvariant(); // 本機、資源回收筒等系統圖示
+        var dir = Path.GetDirectoryName(path) ?? "";
+        var name = Path.GetFileName(path);
+        if (SamePath(dir, UserDesktop)) return "desktop:" + name.ToLowerInvariant();
+        if (SamePath(dir, PublicDesktop)) return "public:" + name.ToLowerInvariant();
+        return path.ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// 把舊版存的鍵（小寫完整路徑）轉成新格式。除了目前的桌面路徑，也接受「上一層資料夾叫 Desktop 或與目前桌面同名」的舊路徑，
+    /// 這樣桌面從 C:\Users\x\Desktop 搬到 OneDrive\Desktop 後，舊設定仍能沿用。
+    /// </summary>
+    public static string Normalize(string key)
+    {
+        if (key.StartsWith("desktop:", StringComparison.Ordinal) || key.StartsWith("public:", StringComparison.Ordinal)) return key;
+        if (key.StartsWith("::", StringComparison.Ordinal)) return key.ToLowerInvariant();
+        var known = Of(key);
+        if (known != key.ToLowerInvariant()) return known;
+        var dir = Path.GetDirectoryName(key);
+        if (string.IsNullOrEmpty(dir)) return key.ToLowerInvariant();
+        var folder = Path.GetFileName(dir);
+        if (folder.Equals("desktop", StringComparison.OrdinalIgnoreCase) ||
+            folder.Equals(Path.GetFileName(UserDesktop.TrimEnd('\\', '/')), StringComparison.OrdinalIgnoreCase))
+        {
+            // 公用桌面的父資料夾通常是 Public
+            var parent = Path.GetFileName(Path.GetDirectoryName(dir) ?? "");
+            var prefix = parent.Equals("public", StringComparison.OrdinalIgnoreCase) ? "public:" : "desktop:";
+            return prefix + Path.GetFileName(key).ToLowerInvariant();
+        }
+        return key.ToLowerInvariant();
+    }
+
+    private static bool SamePath(string a, string b) =>
+        !string.IsNullOrEmpty(b) &&
+        string.Equals(a.TrimEnd('\\', '/'), b.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
 }
