@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main, 'release/**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -14,9 +14,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
 
@@ -39,14 +39,22 @@ jobs:
       - name: Publish (self-contained)
         run: >
           dotnet publish src/Desktidy -c Release -r win-x64 --self-contained true
-          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
-          -o publish/Desktidy
+          -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o publish/Desktidy
 
       # 較小的版本：需要先安裝 .NET 10 Desktop Runtime
       - name: Publish (framework-dependent)
         run: >
           dotnet publish src/Desktidy -c Release -r win-x64 --self-contained false
-          -p:PublishSingleFile=true -o publish/Desktidy-framework-dependent
+          -p:PublishSingleFile=true -p:DebugType=none -o publish/Desktidy-framework-dependent
+
+      - name: Add documents
+        shell: pwsh
+        run: |
+          foreach ($dir in 'publish/Desktidy', 'publish/Desktidy-framework-dependent') {
+            Copy-Item README.md, CHANGELOG.md -Destination $dir
+            if (Test-Path LICENSE) { Copy-Item LICENSE -Destination $dir }
+          }
 
       - name: Smoke test (--restore / --exit)
         shell: pwsh
@@ -75,18 +83,18 @@ jobs:
 
       # 程式碼簽章：尚未設定（需決定憑證或簽章服務），設定後在這裡加簽章步驟
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Desktidy-${{ steps.ver.outputs.version }}-setup
           path: dist/*.exe
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: Desktidy-${{ steps.ver.outputs.version }}-win-x64-portable
+          name: Desktidy-${{ steps.ver.outputs.version }}-win-x64-self-contained
           path: publish/Desktidy
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: Desktidy-${{ steps.ver.outputs.version }}-win-x64-framework-dependent
+          name: Desktidy-${{ steps.ver.outputs.version }}-win-x64-needs-dotnet10
           path: publish/Desktidy-framework-dependent

@@ -1,0 +1,60 @@
+name: Release
+
+# 推送與 Desktidy.csproj 的 <Version> 相同的 v版本號 標籤（例如 v1.5.1），就會測試、建置並發布 Release。
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Check the tag matches the project version
+        id: version
+        shell: pwsh
+        run: |
+          [xml]$proj = Get-Content src/Desktidy/Desktidy.csproj
+          $version = @($proj.Project.PropertyGroup.Version | Where-Object { $_ })[0]
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME does not match version $version" }
+          "value=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Run unit tests
+        run: dotnet test tests/Desktidy.Tests -c Release
+
+      - name: Publish (needs the .NET 10 Desktop Runtime)
+        run: >
+          dotnet publish src/Desktidy -c Release -r win-x64 --self-contained false
+          -p:PublishSingleFile=true -p:DebugType=none -o out/needs-dotnet10
+
+      - name: Publish (self-contained, no runtime needed)
+        run: >
+          dotnet publish src/Desktidy -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o out/self-contained
+
+      - name: Create the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $assets = foreach ($kind in 'self-contained', 'needs-dotnet10') {
+            Copy-Item README.md, CHANGELOG.md -Destination "out/$kind"
+            if (Test-Path LICENSE) { Copy-Item LICENSE -Destination "out/$kind" }
+            $zip = "out/Desktidy-$env:VERSION-win-x64-$kind.zip"
+            Compress-Archive -Path "out/$kind/*" -DestinationPath $zip
+            $zip
+          }
+          $previous = (gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName') -replace '^v', ''
+          ./tools/release-notes.ps1 -Version $env:VERSION -Previous "$previous" -Assets $assets -OutFile out/notes.md
+          gh release create $env:GITHUB_REF_NAME $assets --verify-tag --title "Desktidy $env:VERSION" --notes-file out/notes.md
