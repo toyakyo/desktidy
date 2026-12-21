@@ -136,3 +136,7 @@ tests/Desktidy.Tests/           單元測試
 ## 待辦
 
 見 [TODO.md](TODO.md)。
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE). Copyright 2026 Toya Kyo (Go-OnSoft)
