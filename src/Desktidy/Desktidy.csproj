@@ -11,7 +11,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- WPF 程式的 DPI 設定只能寫在 manifest；這個 WinForms 分析器警告不適用 -->
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
-    <Version>1.5.0</Version>
+    <Version>1.5.1</Version>
     <Product>Desktidy</Product>
     <AssemblyTitle>Desktidy</AssemblyTitle>
     <Description>Windows 桌面圖示自動分類整理工具</Description>

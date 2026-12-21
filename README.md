@@ -31,12 +31,14 @@
 **隱私**
 - 不連網、不收集或上傳任何資料。記錄檔只存在本機。
 
-## 安裝
+## 下載與安裝
 
-執行 `Desktidy-1.5.0-setup.exe`。不需要管理員權限，只安裝給目前的使用者（`%LocalAppData%\Programs\Desktidy`），可勾選「開機時自動啟動」。
-升級時安裝程式會先讓執行中的 Desktidy 還原桌面圖示並結束；解除安裝會詢問是否一併刪除設定。
+到 [Releases](https://github.com/toyakyo/desktidy/releases) 下載 zip，解壓縮後執行 `Desktidy.exe`，`data` 資料夾請保留在 exe 旁邊。
 
-也可以直接執行免安裝版的 `Desktidy.exe`（自帶 .NET 執行環境）。
+- `...-self-contained.zip`：不需另外安裝任何東西。
+- `...-needs-dotnet10.zip`：檔案較小，需要先安裝 [.NET 10 Desktop Runtime（x64）](https://dotnet.microsoft.com/download/dotnet/10.0)。
+
+升級前請先結束執行中的舊版。
 
 ## 使用
 
@@ -46,7 +48,7 @@
 4. 已經在執行時再開一次，群組會閃一下並顯示提示。
 
 **桌面圖示一直隱藏怎麼辦**
-程式被強制結束時，桌面圖示可能維持隱藏。從開始功能表執行「Desktidy 還原桌面圖示」，或：
+程式被強制結束時，桌面圖示可能維持隱藏。在 exe 所在資料夾執行：
 
 ```powershell
 .\Desktidy.exe --restore
@@ -57,7 +59,7 @@
 | 參數 | 用途 |
 | --- | --- |
 | `--restore` | 只還原桌面圖示後結束 |
-| `--exit` | 請執行中的 Desktidy 還原桌面圖示並結束（安裝程式使用）；結束代碼 0 = 已結束，1 = 逾時 |
+| `--exit` | 請執行中的 Desktidy 還原桌面圖示並結束；結束代碼 0 = 已結束，1 = 逾時 |
 | `--zlog` | 記錄群組 Z 順序的調整，排查閃動問題 |
 
 **注意**
@@ -97,12 +99,9 @@ dotnet test tests/Desktidy.Tests -c Release
 # 打包成免安裝的單一 exe（self-contained）
 dotnet publish src/Desktidy -c Release -r win-x64 --self-contained true `
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish/Desktidy
-
-# 安裝程式（需要 Inno Setup 6），輸出到 dist\
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=1.5.0 installer\Desktidy.iss
 ```
 
-推送到 GitHub 後，[.github/workflows/build.yml](.github/workflows/build.yml) 會在 Windows 上建置、測試並產出安裝檔。
+推送到 GitHub 後，[.github/workflows/build.yml](.github/workflows/build.yml) 會在 Windows 上建置與測試；推送版本標籤時由 [release.yml](.github/workflows/release.yml) 發布 Release。
 
 ## 專案結構
 

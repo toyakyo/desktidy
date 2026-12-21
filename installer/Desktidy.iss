@@ -2,13 +2,13 @@
 ;
 ; 目前使用者安裝，不需要管理員權限：裝到 %LocalAppData%\Programs\Desktidy。
 ; 建置（先 dotnet publish 到 publish\Desktidy，見 README 或 .github\workflows\build.yml）：
-;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=1.5.0 installer\Desktidy.iss
+;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=1.5.1 installer\Desktidy.iss
 ;
 ; 升級與解除安裝前會先執行 Desktidy.exe --exit，讓執行中的程式還原桌面圖示後自行結束，
 ; 避免使用者的桌面變成一片空白。
 
 #ifndef AppVersion
-  #define AppVersion "1.5.0"
+  #define AppVersion "1.5.1"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\publish\Desktidy"
