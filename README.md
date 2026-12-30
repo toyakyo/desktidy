@@ -139,4 +139,6 @@ tests/Desktidy.Tests/           單元測試
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE). Copyright 2026 Toya Kyo (Go-OnSoft)
+Licensed under the [GNU General Public License v3.0](LICENSE) (GPL-3.0). Copyright 2026 Toya Kyo (Go-OnSoft)
+
+Versions up to and including 1.5.2 were released under the Apache License 2.0.
